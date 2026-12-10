@@ -5,39 +5,55 @@ from flask import Flask, request, jsonify, abort
 
 app = Flask(__name__)
 
-TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN")
-SECRET = os.environ.get("WEBHOOK_SECRET")
-RENDER_URL = os.environ.get("RENDER_EXTERNAL_URL")
+# Limpia espacios y saltos de línea de las variables.
+TOKEN = "".join((os.environ.get("TELEGRAM_BOT_TOKEN") or "").split())
+SECRET = (os.environ.get("WEBHOOK_SECRET") or "").strip()
+RENDER_URL = (os.environ.get("RENDER_EXTERNAL_URL") or "").strip().rstrip("/")
+
 
 def telegram(method, data):
     if not TOKEN:
         raise RuntimeError("Falta TELEGRAM_BOT_TOKEN")
 
     url = f"https://api.telegram.org/bot{TOKEN}/{method}"
+
     response = requests.post(url, json=data, timeout=20)
 
     if not response.ok:
-        print("ERROR TELEGRAM:", response.text)
+        # No imprimir la URL: contiene el token privado.
+        print("ERROR TELEGRAM:", response.status_code, response.text)
+        raise RuntimeError(
+            f"Telegram respondió con código {response.status_code}"
+        )
 
-    response.raise_for_status()
     return response.json()
 
+
 def setup_webhook():
-    if not TOKEN or not SECRET or not RENDER_URL:
-        print("ERROR: Faltan variables de entorno.")
+    if not TOKEN:
+        print("ERROR: Falta TELEGRAM_BOT_TOKEN en Render.")
         return
 
-    url = RENDER_URL.rstrip("/") + "/telegram-webhook"
+    if not SECRET:
+        print("ERROR: Falta WEBHOOK_SECRET en Render.")
+        return
+
+    if not RENDER_URL.startswith("https://"):
+        print("ERROR: RENDER_EXTERNAL_URL debe comenzar con https://")
+        return
+
+    webhook_url = RENDER_URL + "/telegram-webhook"
 
     try:
         result = telegram("setWebhook", {
-            "url": url,
+            "url": webhook_url,
             "secret_token": SECRET
         })
         print("RESULTADO WEBHOOK:", result)
 
     except Exception as error:
-        print("ERROR CONFIGURANDO WEBHOOK:", str(error))
+        print("ERROR CONFIGURANDO WEBHOOK:", type(error).__name__, str(error))
+
 
 def send_message(chat_id, message):
     telegram("sendMessage", {
@@ -45,22 +61,27 @@ def send_message(chat_id, message):
         "text": message
     })
 
+
 @app.get("/")
 def home():
     return "POCKET OPTION PRO FUNCIONANDO", 200
 
+
 @app.get("/health")
 def health():
     return jsonify(status="ok")
+
 
 @app.post("/telegram-webhook")
 def webhook():
     if not SECRET:
         abort(503)
 
-    if request.headers.get(
-        "X-Telegram-Bot-Api-Secret-Token"
-    ) != SECRET:
+    received_secret = request.headers.get(
+        "X-Telegram-Bot-Api-Secret-Token", ""
+    )
+
+    if received_secret != SECRET:
         abort(403)
 
     update = request.get_json(silent=True) or {}
@@ -70,39 +91,56 @@ def webhook():
         return jsonify(ok=True)
 
     chat_id = message["chat"]["id"]
-    command = message["text"].strip().lower()
+    command = message["text"].strip()
+    lower_command = command.lower()
 
-    if command == "/start":
+    if lower_command == "/start":
         answer = (
             "🔥 POCKET OPTION PRO\n\n"
             "¡Tu bot está conectado!\n\n"
             "/analizar - Solicitar análisis\n"
             "/activos - Ver activos\n"
-            "/idioma - Idiomas\n"
+            "/idioma - Idiomas disponibles\n"
             "/ayuda - Ayuda"
         )
-    elif command == "/analizar":
+
+    elif lower_command == "/analizar":
         answer = (
             "🔎 Escribe el activo que quieres analizar.\n"
             "Ejemplo: EUR/USD\n\n"
-            "El motor de análisis todavía no está conectado."
+            "⚠️ El motor de análisis todavía no está conectado."
         )
-    elif command == "/activos":
-        answer = "Activos normales y OTC: análisis pendiente."
-    elif command == "/idioma":
-        answer = "Español, English, Português."
-    elif command == "/ayuda":
+
+    elif lower_command == "/activos":
+        answer = (
+            "Activos normales y OTC.\n"
+            "La conexión de datos de mercado todavía está pendiente."
+        )
+
+    elif lower_command == "/idioma":
+        answer = "Idiomas disponibles: Español, English, Português."
+
+    elif lower_command == "/ayuda":
         answer = "/start\n/analizar\n/activos\n/idioma\n/ayuda"
-    else:
+
+    elif command.startswith("/"):
         answer = "Comando no reconocido. Escribe /ayuda."
+
+    else:
+        answer = (
+            "Recibí tu activo: " + command + "\n\n"
+            "⚠️ Todavía no puedo analizarlo porque falta conectar "
+            "el motor de análisis."
+        )
 
     try:
         send_message(chat_id, answer)
     except Exception as error:
-        print("ERROR ENVIANDO MENSAJE:", str(error))
+        print("ERROR ENVIANDO MENSAJE:", type(error).__name__)
         return jsonify(ok=False), 500
 
     return jsonify(ok=True)
 
-# Registrar el webhook una sola vez al iniciar la aplicación.
+
+# Configura el webhook al iniciar la aplicación.
 setup_webhook()
