@@ -7,16 +7,37 @@ app = Flask(__name__)
 
 TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN")
 SECRET = os.environ.get("WEBHOOK_SECRET")
+RENDER_URL = os.environ.get("RENDER_EXTERNAL_URL")
 
 def telegram(method, data):
     if not TOKEN:
         raise RuntimeError("Falta TELEGRAM_BOT_TOKEN")
+
     url = f"https://api.telegram.org/bot{TOKEN}/{method}"
-    response = requests.post(url, json=data, timeout=15)
+    response = requests.post(url, json=data, timeout=20)
+
     if not response.ok:
         print("ERROR TELEGRAM:", response.text)
+
     response.raise_for_status()
     return response.json()
+
+def setup_webhook():
+    if not TOKEN or not SECRET or not RENDER_URL:
+        print("ERROR: Faltan variables de entorno.")
+        return
+
+    url = RENDER_URL.rstrip("/") + "/telegram-webhook"
+
+    try:
+        result = telegram("setWebhook", {
+            "url": url,
+            "secret_token": SECRET
+        })
+        print("RESULTADO WEBHOOK:", result)
+
+    except Exception as error:
+        print("ERROR CONFIGURANDO WEBHOOK:", str(error))
 
 def send_message(chat_id, message):
     telegram("sendMessage", {
@@ -64,13 +85,12 @@ def webhook():
         answer = (
             "🔎 Escribe el activo que quieres analizar.\n"
             "Ejemplo: EUR/USD\n\n"
-            "IMPORTANTE: El motor de análisis todavía "
-            "no está conectado."
+            "El motor de análisis todavía no está conectado."
         )
     elif command == "/activos":
-        answer = "Activos normales y OTC: análisis pendiente de conectar."
+        answer = "Activos normales y OTC: análisis pendiente."
     elif command == "/idioma":
-        answer = "Idiomas disponibles: Español, English, Português."
+        answer = "Español, English, Português."
     elif command == "/ayuda":
         answer = "/start\n/analizar\n/activos\n/idioma\n/ayuda"
     else:
@@ -83,3 +103,6 @@ def webhook():
         return jsonify(ok=False), 500
 
     return jsonify(ok=True)
+
+# Registrar el webhook una sola vez al iniciar la aplicación.
+setup_webhook()
